@@ -1,0 +1,23 @@
+---
+description: >
+  Type check the checked out code with the default parameters. Leaving
+  'targets' empty lets pyright take the file list from 'pyrightconfig.json' or
+  the '[tool.pyright]' section of 'pyproject.toml', falling back to the working
+  directory when there is neither. 'warnings' makes reported warnings fail the
+  job as well, which keeps them from accumulating unnoticed.
+usage:
+  version: 2.1
+  orbs:
+    pyright: orbss/pyright@x.y.z
+  jobs:
+    execute-pyright:
+      executor: pyright/default
+      steps:
+        - checkout
+        - pyright/install
+        - pyright/execute:
+            warnings: true
+  workflows:
+    use-my-orb:
+      jobs:
+        - execute-pyright

@@ -1,0 +1,199 @@
+---
+description: >
+  Execute pyright
+parameters:
+  dependencies:
+    default: false
+    description: >
+      Emit import dependency information after the diagnostics
+      (pyright '--dependencies'). pyright rejects this together with
+      'output-json', 'threads' or 'verify-types'.
+    type: boolean
+  exit-zero:
+    default: false
+    description: >
+      Exit with 0 when pyright reports errors, so a reporting step does not
+      stop the job. Only pyright's exit code 1 is masked. A fatal error (2),
+      an unreadable config file (3) and an invalid command line (4), which
+      includes a target path that does not exist, still fail the step.
+    type: boolean
+  extra-args:
+    default: ''
+    description: >
+      Extra arguments appended to the pyright invocation verbatim, for options
+      this command does not expose, for example '--createstub package'. Note
+      that '--watch' would never return and must not be used here.
+    type: string
+  ignore-external:
+    default: false
+    description: >
+      Report only the types that are part of the public interface of the
+      package being verified (pyright '--ignoreexternal'). pyright rejects
+      this option unless 'verify-types' is set as well.
+    type: boolean
+  level:
+    default: default
+    description: >
+      Minimum diagnostic level to report (pyright '--level'). 'default' passes
+      no flag, so every diagnostic is reported. 'warning' drops information
+      diagnostics, and 'error' drops warnings as well, which is useful when a
+      report should list blocking problems only.
+    enum: ["default", "error", "warning"]
+    type: enum
+  output-file:
+    default: ''
+    description: >
+      Write pyright's standard output to this path so it can be stored as an
+      artifact. Parent directories are created, and each run replaces the file.
+      pyright has no option of its own for this, so the orb redirects the
+      output. Messages pyright sends to standard error, such as an unreadable
+      config file, stay in the job log only.
+    type: string
+  output-json:
+    default: false
+    description: >
+      Output the diagnostics as JSON (pyright '--outputjson'), which is the
+      form to use when a later step parses the report. pyright rejects this
+      together with 'dependencies', 'stats' or 'verbose', because each of
+      those writes text that would not be valid JSON.
+    type: boolean
+  project:
+    default: ''
+    description: >
+      Path of the config file, or of the directory containing it, that pyright
+      should use (pyright '--project'). Empty lets pyright look for
+      'pyrightconfig.json' or the '[tool.pyright]' section of 'pyproject.toml'
+      in the working directory. A path that cannot be read is a critical
+      failure, so it is never masked by 'exit-zero'.
+    type: string
+  python-path:
+    default: ''
+    description: >
+      Path of the Python interpreter whose environment supplies the imports
+      (pyright '--pythonpath'), for example '.venv/bin/python'. Recommended
+      over 'venv-path'. pyright rejects the two together.
+    type: string
+  python-platform:
+    default: default
+    description: >
+      Platform to analyze for (pyright '--pythonplatform'). 'default' passes
+      no flag, so pyright assumes the platform it is running on, which is
+      Linux on CircleCI. Set this when the code also has to type check for
+      another platform.
+    enum: ["default", "Darwin", "Linux", "Windows", "iOS", "Android"]
+    type: enum
+  python-version:
+    default: ''
+    description: >
+      Python version to analyze for, for example '3.12'
+      (pyright '--pythonversion'). Empty lets pyright take the version from
+      the configured Python environment, which is the executor's interpreter
+      unless 'python-path' or a config file says otherwise.
+    type: string
+  skip-unannotated:
+    default: false
+    description: >
+      Skip type analysis of functions that carry no type annotations
+      (pyright '--skipunannotated'). Useful while a partially annotated code
+      base is being migrated. pyright rejects this together with
+      'verify-types'.
+    type: boolean
+  stats:
+    default: false
+    description: >
+      Print detailed performance statistics (pyright '--stats'). pyright
+      rejects this together with 'output-json', 'threads' or 'verify-types'.
+    type: boolean
+  targets:
+    default: ''
+    description: >
+      Whitespace separated list of source files or directories to check. Empty
+      is the default because pyright then takes the files from the config
+      file, or from the working directory when there is none. Files given here
+      OVERRIDE the ones the config file specifies, so a project whose config
+      excludes generated code should leave this empty.
+    type: string
+  tee:
+    default: true
+    description: >
+      When 'output-file' is set, also print the report to the CircleCI log.
+      Without it the report reaches the file only, and the job log shows the
+      command line but no diagnostics.
+    type: boolean
+  threads:
+    default: ''
+    description: >
+      Number of threads used to type check the project in parallel
+      (pyright '--threads'). Empty keeps pyright's single threaded default.
+      Must be a positive integer: pyright also accepts a bare '--threads',
+      but that form consumes the following argument and would swallow the
+      first target, so the orb rejects it. pyright rejects a thread count
+      together with 'dependencies', 'stats' or 'verify-types'. The feature is
+      marked experimental upstream.
+    type: string
+  typeshed-path:
+    default: ''
+    description: >
+      Directory holding the typeshed stubs to use instead of the ones bundled
+      with pyright (pyright '--typeshedpath').
+    type: string
+  venv-path:
+    default: ''
+    description: >
+      Directory that contains one or more virtual environments
+      (pyright '--venvpath'), used together with the 'venv' setting of a
+      config file. pyright rejects this together with 'python-path'.
+    type: string
+  verbose:
+    default: false
+    description: >
+      Emit verbose diagnostics (pyright '--verbose'), including how imports
+      were resolved. Helpful when a job reports missing imports that resolve
+      locally. pyright rejects this together with 'output-json'.
+    type: boolean
+  verify-types:
+    default: ''
+    description: >
+      Verify the type completeness of the named py.typed package instead of
+      type checking the targets (pyright '--verifytypes'), for example
+      'my_package'. An incomplete package is reported as an error, so pair it
+      with 'exit-zero' while a package is still being annotated. pyright
+      rejects this together with 'dependencies', 'skip-unannotated', 'stats'
+      or 'threads'.
+    type: string
+  warnings:
+    default: false
+    description: >
+      Treat reported warnings as a failure (pyright '--warnings'). Without it
+      pyright exits 0 when it reports warnings but no errors, so a job stays
+      green while warnings accumulate.
+    type: boolean
+steps:
+  - run:
+      name: Show pyright version
+      command: <<include(scripts/show-version.sh)>>
+  - run:
+      name: Execute pyright
+      environment:
+        PARAM_DEPENDENCIES: '<<parameters.dependencies>>'
+        PARAM_EXIT_ZERO: '<<parameters.exit-zero>>'
+        PARAM_EXTRA_ARGS: '<<parameters.extra-args>>'
+        PARAM_IGNORE_EXTERNAL: '<<parameters.ignore-external>>'
+        PARAM_LEVEL: '<<parameters.level>>'
+        PARAM_OUTPUT_FILE: '<<parameters.output-file>>'
+        PARAM_OUTPUT_JSON: '<<parameters.output-json>>'
+        PARAM_PROJECT: '<<parameters.project>>'
+        PARAM_PYTHON_PATH: '<<parameters.python-path>>'
+        PARAM_PYTHON_PLATFORM: '<<parameters.python-platform>>'
+        PARAM_PYTHON_VERSION: '<<parameters.python-version>>'
+        PARAM_SKIP_UNANNOTATED: '<<parameters.skip-unannotated>>'
+        PARAM_STATS: '<<parameters.stats>>'
+        PARAM_TARGETS: '<<parameters.targets>>'
+        PARAM_TEE: '<<parameters.tee>>'
+        PARAM_THREADS: '<<parameters.threads>>'
+        PARAM_TYPESHED_PATH: '<<parameters.typeshed-path>>'
+        PARAM_VENV_PATH: '<<parameters.venv-path>>'
+        PARAM_VERBOSE: '<<parameters.verbose>>'
+        PARAM_VERIFY_TYPES: '<<parameters.verify-types>>'
+        PARAM_WARNINGS: '<<parameters.warnings>>'
+      command: <<include(scripts/execute.sh)>>

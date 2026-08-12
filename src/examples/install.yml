@@ -1,0 +1,27 @@
+---
+description: >
+  Run pyright on an executor that does not bundle it. pyright is a Node.js
+  application, so either the image provides Node.js, as the '-node' variant of
+  the Python convenience image does, or 'bundled-node' installs Node.js
+  binaries from PyPI alongside pyright. Pinning the version keeps the result
+  reproducible, because pyright releases weekly and a new release can report
+  errors in code that used to pass.
+usage:
+  version: 2.1
+  orbs:
+    pyright: orbss/pyright@x.y.z
+  jobs:
+    execute-pyright:
+      docker:
+        - image: cimg/python:3.13
+      steps:
+        - checkout
+        - pyright/install:
+            bundled-node: true
+            version: 1.1.411
+        - pyright/execute:
+            targets: src
+  workflows:
+    use-my-orb:
+      jobs:
+        - execute-pyright

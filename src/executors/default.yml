@@ -1,0 +1,17 @@
+---
+description: >
+  CircleCI Python executor for running pyright. The default image is the
+  Node.js variant of the Python convenience image, because pyright is a
+  Node.js application. This executor does not include pyright, so run
+  pyright/install before pyright/execute.
+docker:
+  - image: '<<parameters.image>>'
+parameters:
+  image:
+    default: cimg/python:3.14-node
+    type: string
+  resource_class:
+    default: small
+    enum: ["small", "medium", "medium+", "large"]
+    type: enum
+resource_class: '<<parameters.resource_class>>'

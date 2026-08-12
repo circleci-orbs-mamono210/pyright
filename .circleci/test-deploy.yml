@@ -1,0 +1,534 @@
+version: 2.1
+
+orbs:
+  pyright: orbss/pyright@dev:<<pipeline.git.revision>>
+  orb-tools: circleci/orb-tools@11.1
+
+filters: &filters
+  tags:
+    only: /.*/
+
+commands:
+  verify-fixtures:
+    description: >
+      Fail early when the committed fixtures are missing. pyright exits 0 when
+      it finds no Python files, so an empty checkout would make every test
+      pass for the wrong reason.
+    steps:
+      - run:
+          name: Verify test fixtures
+          command: |
+            set -euo pipefail
+
+            test -s tests/clean/annotated.py
+            test -s tests/clean/version.py
+            test -s tests/errors/argument_type.py
+            test -s tests/project/argument_type.py
+            test -s tests/project/pyrightconfig.json
+            test -s tests/warnings/unused_expression.py
+
+            echo 'Fixtures found:'
+            find tests -type f \( -name '*.py' -o -name '*.json' \) -print
+
+  write-script-defaults:
+    description: >
+      Write the full set of PARAM_* defaults used by the tests that invoke
+      'src/scripts/execute.sh' directly. Those tests assert on behaviour the
+      orb command cannot express, such as a step that must fail, so they need
+      every parameter the command would otherwise supply.
+    steps:
+      - run:
+          name: Write execute.sh parameter defaults
+          command: |
+            set -euo pipefail
+
+            : > /tmp/execute-defaults.sh
+
+            for name in \
+              EXTRA_ARGS OUTPUT_FILE PROJECT PYTHON_PATH PYTHON_VERSION \
+              TARGETS THREADS TYPESHED_PATH VENV_PATH VERIFY_TYPES; do
+              echo "export PARAM_${name}=''" >> /tmp/execute-defaults.sh
+            done
+
+            for name in \
+              DEPENDENCIES EXIT_ZERO IGNORE_EXTERNAL OUTPUT_JSON \
+              SKIP_UNANNOTATED STATS VERBOSE WARNINGS; do
+              echo "export PARAM_${name}='false'" >> /tmp/execute-defaults.sh
+            done
+
+            {
+              echo "export PARAM_LEVEL='default'"
+              echo "export PARAM_PYTHON_PLATFORM='default'"
+              echo "export PARAM_TEE='true'"
+            } >> /tmp/execute-defaults.sh
+
+            echo 'Defaults written:'
+            cat /tmp/execute-defaults.sh
+
+jobs:
+  command-tests:
+    executor: pyright/default
+    steps:
+      - checkout
+      - verify-fixtures
+
+      - pyright/install
+
+      # The clean fixture reports nothing, so the default parameters must
+      # pass.
+      - pyright/execute:
+          targets: tests/clean
+
+      # pyright reports the warning fixture but still exits 0, because
+      # warnings are not failures unless 'warnings' asks for it.
+      - pyright/execute:
+          targets: tests/warnings
+
+  parameter-tests:
+    executor: pyright/default
+    steps:
+      - checkout
+      - verify-fixtures
+      - write-script-defaults
+
+      - pyright/install:
+          version: "1.1.411"
+
+      # 'level: error' drops warnings from the report, so the fixture's
+      # reportUnusedExpression warning must disappear here and survive in the
+      # control run below.
+      - pyright/execute:
+          level: error
+          output-file: reports/level-error.txt
+          targets: tests/warnings
+
+      - pyright/execute:
+          output-file: reports/level-default.txt
+          targets: tests/warnings
+
+      - run:
+          name: Verify level changed the report
+          command: |
+            set -euo pipefail
+
+            echo 'Report contents:'
+            cat reports/level-default.txt
+
+            grep -q 'reportUnusedExpression' reports/level-default.txt
+
+            if grep -q 'reportUnusedExpression' reports/level-error.txt; then
+              echo 'level: error did not drop the warning'
+              exit 1
+            fi
+
+      # version.py is clean on the executor's interpreter and stops being
+      # clean on Python 3.8, so the reported error is what proves
+      # python-version reached pyright.
+      - pyright/execute:
+          exit-zero: true
+          output-file: reports/python-version.txt
+          python-version: "3.8"
+          targets: tests/clean/version.py
+
+      - run:
+          name: Verify python-version changed the outcome
+          command: |
+            set -euo pipefail
+
+            echo 'Report contents:'
+            cat reports/python-version.txt
+
+            grep -q 'requires Python 3.10 or newer' reports/python-version.txt
+
+      # A repeated step must replace the report rather than stack a second
+      # copy on top of the first one.
+      - pyright/execute:
+          exit-zero: true
+          output-file: reports/python-version.txt
+          python-version: "3.8"
+          targets: tests/clean/version.py
+
+      - run:
+          name: Verify the report is replaced between runs
+          command: |
+            set -euo pipefail
+
+            occurrences="$(grep -c 'requires Python 3.10 or newer' reports/python-version.txt)"
+
+            if [ "${occurrences}" -ne 1 ]; then
+              echo "Expected 1 version diagnostic, got ${occurrences}"
+              exit 1
+            fi
+
+      # JSON output has to stay parsable after passing through 'tee'.
+      - pyright/execute:
+          exit-zero: true
+          output-file: reports/pyright.json
+          output-json: true
+          targets: tests/errors
+
+      - run:
+          name: Verify the JSON report is valid
+          command: |
+            set -euo pipefail
+
+            echo 'Report contents:'
+            cat reports/pyright.json
+
+            python -c "import json; d = json.load(open('reports/pyright.json')); print(d['summary'])"
+            python -c "import json; d = json.load(open('reports/pyright.json')); assert d['summary']['errorCount'] == 1"
+            python -c "import json; d = json.load(open('reports/pyright.json')); assert d['generalDiagnostics'][0]['rule'] == 'reportArgumentType'"
+
+      # tests/project holds a config file that disables type checking, so the
+      # error fixture inside it is reported only when the config is not used.
+      - pyright/execute:
+          project: tests/project
+
+      - pyright/execute:
+          exit-zero: true
+          output-file: reports/project-control.txt
+          targets: tests/project
+
+      - run:
+          name: Verify project selected the config file
+          command: |
+            set -euo pipefail
+
+            echo 'Report contents:'
+            cat reports/project-control.txt
+
+            grep -q 'reportArgumentType' reports/project-control.txt
+
+      # Smoke tests for argument construction. pyright refuses '--threads'
+      # together with '--stats' or '--dependencies', so the reporting flags
+      # and the thread count are exercised in separate steps.
+      - pyright/execute:
+          skip-unannotated: true
+          stats: true
+          targets: tests/clean tests/clean/annotated.py
+          verbose: true
+
+      - pyright/execute:
+          targets: tests/clean tests/clean/annotated.py
+          threads: "2"
+          verbose: true
+
+      # Verify that multiple extra arguments are split and passed to pyright.
+      # Both options leave the reported diagnostics untouched, so the step
+      # only fails if the splitting itself is broken.
+      - pyright/execute:
+          extra-args: --dependencies --stats
+          targets: tests/clean
+
+      # verifytypes replaces the normal check, and an unresolvable package
+      # makes pyright name it in the report, which is what proves the
+      # parameter reached pyright.
+      - pyright/execute:
+          exit-zero: true
+          output-file: reports/verify-types.txt
+          verify-types: pyright_orb_no_such_package
+
+      - run:
+          name: Verify verify-types reached pyright
+          command: |
+            set -euo pipefail
+
+            echo 'Report contents:'
+            cat reports/verify-types.txt
+
+            grep -q 'pyright_orb_no_such_package' reports/verify-types.txt
+
+      - store_artifacts:
+          path: reports
+
+      # 'tee' is what puts the report in the job log. With it disabled the
+      # report must reach the file only.
+      - run:
+          name: Verify tee controls the log output
+          command: |
+            set -euo pipefail
+
+            source /tmp/execute-defaults.sh
+
+            set +e
+            output="$(
+              PARAM_EXIT_ZERO='true' \
+              PARAM_OUTPUT_FILE='reports/no-tee.txt' \
+              PARAM_TARGETS='tests/errors' \
+              PARAM_TEE='false' \
+                bash src/scripts/execute.sh
+            )"
+            status=$?
+            set -e
+
+            printf '%s\n' "${output}"
+
+            if [ "${status}" -ne 0 ]; then
+              echo "Expected exit-zero to succeed, got ${status}"
+              exit 1
+            fi
+
+            if printf '%s\n' "${output}" | grep -q 'reportArgumentType'; then
+              echo 'Report reached the log even though tee was disabled'
+              exit 1
+            fi
+
+            grep -q 'reportArgumentType' reports/no-tee.txt
+
+            echo 'tee correctly controlled the log output.'
+
+      # An empty 'targets' is what lets pyright fall back to the working
+      # directory, which is how a project config keeps control of the file
+      # list.
+      - run:
+          name: Verify empty targets analyses the working directory
+          working_directory: tests/clean
+          command: |
+            set -euo pipefail
+
+            source /tmp/execute-defaults.sh
+
+            bash ../../src/scripts/execute.sh
+
+            echo 'Empty targets analysed the working directory.'
+
+      # pyright reports errors with exit code 1 and keeps 2, 3 and 4 for a
+      # broken setup, so 'exit-zero' must mask the first one only.
+      - run:
+          name: Verify exit-zero does not mask a broken setup
+          command: |
+            set -euo pipefail
+
+            source /tmp/execute-defaults.sh
+
+            set +e
+            PARAM_EXIT_ZERO='true' \
+            PARAM_TARGETS='tests/no-such-directory' \
+              bash src/scripts/execute.sh
+            target_status=$?
+
+            PARAM_EXIT_ZERO='true' \
+            PARAM_PROJECT='no-such-config.json' \
+            PARAM_TARGETS='tests/clean' \
+              bash src/scripts/execute.sh
+            config_status=$?
+
+            PARAM_EXIT_ZERO='true' \
+            PARAM_STATS='true' \
+            PARAM_TARGETS='tests/clean' \
+            PARAM_THREADS='2' \
+              bash src/scripts/execute.sh
+            conflict_status=$?
+            set -e
+
+            if [ "${target_status}" -eq 0 ]; then
+              echo 'A missing target was masked by exit-zero'
+              exit 1
+            fi
+
+            if [ "${config_status}" -eq 0 ]; then
+              echo 'An unreadable config file was masked by exit-zero'
+              exit 1
+            fi
+
+            if [ "${conflict_status}" -eq 0 ]; then
+              echo 'A rejected option combination was masked by exit-zero'
+              exit 1
+            fi
+
+            echo 'A broken setup correctly remained a failure.'
+
+      # 'warnings' is the parameter that turns a warning into a failing job.
+      - run:
+          name: Verify warnings turns a warning into a failure
+          command: |
+            set -euo pipefail
+
+            source /tmp/execute-defaults.sh
+
+            set +e
+            PARAM_TARGETS='tests/warnings' \
+            PARAM_WARNINGS='true' \
+              bash src/scripts/execute.sh
+            status=$?
+            set -e
+
+            if [ "${status}" -eq 0 ]; then
+              echo 'A reported warning did not fail the step'
+              exit 1
+            fi
+
+            echo 'warnings correctly failed the step.'
+
+      # pyright's bare '--threads' consumes the following argument, so the
+      # orb accepts a count only.
+      - run:
+          name: Verify threads rejects a non-numeric value
+          command: |
+            set -euo pipefail
+
+            source /tmp/execute-defaults.sh
+
+            set +e
+            PARAM_TARGETS='tests/clean' \
+            PARAM_THREADS='auto' \
+              bash src/scripts/execute.sh
+            status=$?
+            set -e
+
+            if [ "${status}" -eq 0 ]; then
+              echo 'A non-numeric thread count was accepted'
+              exit 1
+            fi
+
+            echo 'threads correctly rejected the value.'
+
+      # Verify that targets and extra-args are split into arrays without Bash
+      # pathname expansion. Both values below match files/directories in the
+      # checkout if normal glob expansion is accidentally performed.
+      - run:
+          name: Verify argument splitting does not expand globs
+          command: |
+            set -euo pipefail
+
+            source /tmp/execute-defaults.sh
+
+            set +e
+            output="$(
+              PARAM_EXIT_ZERO='true' \
+              PARAM_EXTRA_ARGS='--level warning' \
+              PARAM_TARGETS='tests/*' \
+                bash src/scripts/execute.sh 2>&1
+            )"
+            status=$?
+            set -e
+
+            printf '%s\n' "${output}"
+            echo "pyright exit status: ${status}"
+
+            command_line="$(
+              printf '%s\n' "${output}" |
+                grep '^Command:' |
+                head -n 1
+            )"
+
+            if [ -z "${command_line}" ]; then
+              echo 'Command line was not printed'
+              exit 1
+            fi
+
+            # printf %q escapes the literal '*' as '\*'. If Bash expanded the
+            # glob before invoking pyright, this string would not exist.
+            if ! printf '%s\n' "${command_line}" |
+              grep -Fq -- 'tests/\*'; then
+              echo 'targets glob was expanded unexpectedly'
+              exit 1
+            fi
+
+            echo 'Globs were preserved as literal pyright arguments.'
+
+  install-tests:
+    docker:
+      - image: cimg/python:3.13-node
+    steps:
+      - checkout
+      - verify-fixtures
+
+      # The npm method installs into a prefix owned by the job user and puts
+      # it on PATH through BASH_ENV, so the next step has to find pyright
+      # without sudo.
+      - pyright/install:
+          method: npm
+          version: "1.1.411"
+
+      - run:
+          name: Verify the npm installation is on PATH
+          command: |
+            set -euo pipefail
+
+            command -v pyright
+            pyright --version | grep -F '1.1.411'
+
+      - pyright/execute:
+          targets: tests/clean
+
+  bundled-node-tests:
+    docker:
+      # The plain Python convenience image has no Node.js, which is what
+      # 'bundled-node' exists for.
+      - image: cimg/python:3.13
+    steps:
+      - checkout
+      - verify-fixtures
+
+      - run:
+          name: Verify the image has no Node.js
+          command: |
+            set -euo pipefail
+
+            if command -v node; then
+              echo 'This job is meant to run on an image without Node.js'
+              exit 1
+            fi
+
+            echo 'No Node.js found, as expected.'
+
+      - pyright/install:
+          bundled-node: true
+          version: "1.1.411"
+
+      - pyright/execute:
+          targets: tests/clean
+
+  resource-class-test:
+    executor:
+      name: pyright/default
+      resource_class: medium
+    steps:
+      - checkout
+      - verify-fixtures
+
+      - pyright/install:
+          version: "1.1.411"
+
+      - pyright/execute:
+          targets: tests/clean
+
+workflows:
+  test-deploy:
+    jobs:
+      - command-tests:
+          filters: *filters
+
+      - parameter-tests:
+          filters: *filters
+
+      - install-tests:
+          filters: *filters
+
+      - bundled-node-tests:
+          filters: *filters
+
+      - resource-class-test:
+          filters: *filters
+
+      - orb-tools/pack:
+          filters: *filters
+
+      - orb-tools/publish:
+          orb-name: orbss/pyright
+          vcs-type: << pipeline.project.type >>
+          pub-type: production
+          requires:
+            - orb-tools/pack
+            - bundled-node-tests
+            - command-tests
+            - install-tests
+            - parameter-tests
+            - resource-class-test
+          context: CIRCLECI_ORBS
+          filters:
+            branches:
+              ignore: /.*/
+            tags:
+              only: /^v[0-9]+\.[0-9]+\.[0-9]+$/

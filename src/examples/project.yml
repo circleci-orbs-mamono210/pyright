@@ -1,0 +1,31 @@
+---
+description: >
+  Type check a project whose imports come from its own dependencies. pyright
+  resolves imports through a Python environment rather than by running the
+  code, so the dependencies have to be installed and 'python-path' has to
+  point at the interpreter that sees them. Without this, third party imports
+  are reported as missing and the job fails for the wrong reason.
+usage:
+  version: 2.1
+  orbs:
+    pyright: orbss/pyright@x.y.z
+  jobs:
+    execute-pyright:
+      executor: pyright/default
+      steps:
+        - checkout
+        - run:
+            name: Install project dependencies
+            command: |
+              python -m venv .venv
+              .venv/bin/python -m pip install --requirement requirements.txt
+        - pyright/install:
+            version: 1.1.411
+        - pyright/execute:
+            project: pyrightconfig.json
+            python-path: .venv/bin/python
+            python-version: "3.12"
+  workflows:
+    use-my-orb:
+      jobs:
+        - execute-pyright

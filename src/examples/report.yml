@@ -1,0 +1,29 @@
+---
+description: >
+  Keep the report as a build artifact and still fail the job. The reporting run
+  uses 'exit-zero' so the artifact is stored even when pyright reports errors,
+  and 'output-json' so a later step can parse it. The second run is the one
+  that decides whether the job passes, and it fails on warnings as well.
+usage:
+  version: 2.1
+  orbs:
+    pyright: orbss/pyright@x.y.z
+  jobs:
+    execute-pyright:
+      executor: pyright/default
+      steps:
+        - checkout
+        - pyright/install
+        - pyright/execute:
+            exit-zero: true
+            output-file: reports/pyright.json
+            output-json: true
+            tee: false
+        - store_artifacts:
+            path: reports
+        - pyright/execute:
+            warnings: true
+  workflows:
+    use-my-orb:
+      jobs:
+        - execute-pyright

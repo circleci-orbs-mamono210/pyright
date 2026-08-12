@@ -1,0 +1,42 @@
+---
+description: >
+  Install pyright. Only needed when the executor image does not bundle
+  pyright already, for example when running on 'cimg/python'. pyright is a
+  Node.js application, so the executor must provide Node.js, or 'bundled-node'
+  must be enabled.
+parameters:
+  bundled-node:
+    default: false
+    description: >
+      Install the 'nodejs' extra of the PyPI package, which supplies Node.js
+      binaries from PyPI. Needed when the executor image has no Node.js,
+      because the package would otherwise download Node.js at run time.
+      Applies to 'method: pip' only, since 'method: npm' already requires a
+      working Node.js installation.
+    type: boolean
+  method:
+    default: pip
+    description: >
+      How pyright is installed. 'pip' installs the PyPI package with
+      'python -m pip'; recent releases of that package ship the pyright
+      JavaScript bundle inside the wheel, so no download happens at run time.
+      'npm' installs the upstream npm package into a user writable prefix and
+      adds it to PATH through 'BASH_ENV', which needs neither sudo nor root.
+    enum: ["pip", "npm"]
+    type: enum
+  version:
+    default: ''
+    description: >
+      Version of pyright to install, for example '1.1.411'. Empty installs the
+      latest release. Pinning is strongly recommended, because pyright
+      releases weekly and a new release can add checks that turn a green
+      pipeline red.
+    type: string
+steps:
+  - run:
+      name: Install pyright
+      environment:
+        PARAM_BUNDLED_NODE: '<<parameters.bundled-node>>'
+        PARAM_METHOD: '<<parameters.method>>'
+        PARAM_VERSION: '<<parameters.version>>'
+      command: <<include(scripts/install.sh)>>

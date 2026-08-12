@@ -1,0 +1,2 @@
+#!/bin/bash
+pyright --version

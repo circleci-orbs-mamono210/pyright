@@ -1,0 +1,9 @@
+---
+version: 2.1
+
+description: >
+  Run the pyright static type checker against Python source code.
+  The orb provides commands for installing and executing pyright,
+  together with a configurable Python executor.
+display:
+  source_url: "https://github.com/circleci-orbs-mamono210/pyright"
